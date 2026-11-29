@@ -334,7 +334,7 @@ class ScoreTests(unittest.TestCase):
 
     def test_ci_requires_score_command(self):
         relative='.github/workflows/qa.yml'
-        self.write(relative, self.audit.text(relative).replace('python scripts/score.py', 'echo omitted'))
+        self.write(relative, self.audit.text(relative).replace('scripts/score.py', 'echo omitted'))
         self.assert_broken('A5.ci_matrix')
 
     def test_legacy_and_duplicates_cannot_hide_in_archive(self):

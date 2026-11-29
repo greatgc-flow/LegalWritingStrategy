@@ -1,11 +1,8 @@
 #!/usr/bin/env python3
-"""Package allowed regular blobs from one Git commit, never the working tree.
-
-Offline boundary check only; this is not a secret scanner or a legal audit.
-The policy and source manifest are also read from the selected commit.
-"""
+"""Package and verify the exact allowlisted public tree of one Git commit."""
 import argparse
 import hashlib
+import io
 import json
 import re
 import subprocess
@@ -35,43 +32,30 @@ def safe_name(name):
 
 
 def validate_policy(policy):
-    keys = {'version', 'root_files', 'directory_extensions', 'blocked_parts',
-            'blocked_suffixes', 'max_file_bytes', 'max_total_bytes'}
-    if not isinstance(policy, dict) or set(policy) != keys or type(policy['version']) is not int or policy['version'] != 1:
+    keys = {'version', 'public_paths', 'blocked_parts', 'blocked_suffixes',
+            'max_file_bytes', 'max_total_bytes'}
+    if not isinstance(policy, dict) or set(policy) != keys or type(policy['version']) is not int or policy['version'] != 2:
         raise ValueError('invalid release policy contract')
-    for key in ('root_files', 'blocked_parts', 'blocked_suffixes'):
-        if not isinstance(policy[key], list) or not policy[key] or not all(
-                isinstance(v, str) and v for v in policy[key]):
+    for key in ('public_paths', 'blocked_parts', 'blocked_suffixes'):
+        values = policy[key]
+        if (not isinstance(values, list) or not values
+                or not all(isinstance(value, str) and value for value in values)
+                or len(values) != len(set(values))):
             raise ValueError('invalid policy list: ' + key)
-    if not all(safe_name(v) and '/' not in v for v in policy['root_files']):
-        raise ValueError('invalid root allowlist')
-    dirs = policy['directory_extensions']
-    if not isinstance(dirs, dict) or not dirs:
-        raise ValueError('empty directory allowlist')
-    for directory, extensions in dirs.items():
-        if (not safe_name(directory) or '/' in directory or directory.startswith('.')
-                or not isinstance(extensions, list) or not extensions
-                or not all(isinstance(v, str) and re.fullmatch(r'\.[a-z0-9]+', v) for v in extensions)):
-            raise ValueError('invalid directory allowlist')
+    for name in policy['public_paths']:
+        if not safe_name(name) or name == MANIFEST or blocked(name, policy):
+            raise ValueError('invalid public path: ' + name)
     for key in ('max_file_bytes', 'max_total_bytes'):
         if type(policy[key]) is not int or policy[key] <= 0:
             raise ValueError('invalid size limit')
 
 
-def allowed(name, policy):
-    if not safe_name(name) or name == MANIFEST:
-        return False
+def blocked(name, policy):
     path = PurePosixPath(name)
     parts = [part.casefold() for part in path.parts]
-    if (any(part in policy['blocked_parts'] or part.startswith('.env') for part in parts)
-            or any(part.startswith('.') for part in parts[1:])
+    return (any(part in policy['blocked_parts'] or part.startswith('.env') for part in parts)
             or any(part.endswith('_private') or '_private.' in part for part in parts)
-            or path.suffix.casefold() in policy['blocked_suffixes']):
-        return False
-    if len(parts) == 1:
-        return name in policy['root_files']
-    return (path.parts[0] in policy['directory_extensions']
-            and path.suffix.lower() in policy['directory_extensions'][path.parts[0]])
+            or path.suffix.casefold() in policy['blocked_suffixes'])
 
 
 def normalized(data, name):
@@ -126,35 +110,49 @@ def snapshot(root, ref):
 
     policy = json.loads(read(POLICY, 1024 * 1024))
     validate_policy(policy)
-    hashes = source_hashes(read(MANIFEST, 4 * 1024 * 1024))
-    selected, total, portable_names = {}, 0, set()
-    for name in sorted(entries):
-        if not allowed(name, policy):
-            continue
+    public_paths = set(policy['public_paths'])
+    if POLICY not in public_paths:
+        raise ValueError('missing release policy in public paths')
+    manifest = read(MANIFEST, policy['max_file_bytes'])
+    hashes = source_hashes(manifest)
+    tracked_paths = set(entries) - {MANIFEST}
+    if tracked_paths != public_paths:
+        unexpected = sorted(tracked_paths - public_paths)
+        missing = sorted(public_paths - tracked_paths)
+        raise ValueError(f'public tree mismatch: unexpected={unexpected!r}, missing={missing!r}')
+    if set(hashes) != public_paths:
+        raise ValueError('source manifest mismatch: file inventory')
+    selected, total, portable_names = {}, len(manifest), {MANIFEST.casefold()}
+    for name in sorted(public_paths):
         portable = unicodedata.normalize('NFC', name).casefold()
         if portable in portable_names:
             raise ValueError('portable path collision: ' + name)
         portable_names.add(portable)
-        mode, kind, _, size = entries[name]
-        if kind != 'blob' or mode not in ('100644', '100755'):
-            raise ValueError('non-regular release input: ' + name)
-        if not size.isdigit():
-            raise ValueError('invalid blob size')
-        total += int(size)
+        data = read(name, policy['max_file_bytes'])
+        total += len(data)
         if total > policy['max_total_bytes']:
             raise ValueError('release total size exceeded')
-        data = read(name, policy['max_file_bytes'])
-        if hashes.get(name) != hashlib.sha256(normalized(data, name)).hexdigest():
+        if hashes[name] != hashlib.sha256(normalized(data, name)).hexdigest():
             raise ValueError('source manifest mismatch: ' + name)
+        if data.startswith(b'version https://git-lfs.github.com/spec/v1'):
+            raise ValueError('Git LFS pointer in release tree: ' + name)
         selected[name] = data
-    if not selected or POLICY not in selected:
-        raise ValueError('empty release or missing policy')
-    # Preserve the verifier's LF-normalized source-manifest semantics in the ZIP.
-    manifest = ['# SHA256 of release files; UTF-8 text normalized to LF; excludes itself.']
-    manifest += [hashlib.sha256(normalized(data, name)).hexdigest() + '  ' + name
-                 for name, data in sorted(selected.items())]
-    selected[MANIFEST] = ('\n'.join(manifest) + '\n').encode('utf-8')
+    selected[MANIFEST] = manifest
+    verify_source_archive(root, commit, selected)
     return commit, selected
+
+
+def verify_source_archive(root, commit, expected):
+    # GitHub's source downloads use git archive. Check for attributes that
+    # omit or change files before creating a public tag.
+    source = git(root, 'archive', '--format=zip', commit)
+    with zipfile.ZipFile(io.BytesIO(source)) as archive:
+        names = [info.filename for info in archive.infolist() if not info.is_dir()]
+        if len(names) != len(expected) or set(names) != set(expected):
+            raise ValueError('tag source archive membership mismatch')
+        for name in names:
+            if archive.read(name) != expected[name]:
+                raise ValueError('tag source archive content mismatch: ' + name)
 
 
 def verify_zip(path, expected):
@@ -196,7 +194,7 @@ def build(root, ref, output):
         raise
     return {'commit': commit, 'file_count': len(selected),
             'zip_sha256': hashlib.sha256(output.read_bytes()).hexdigest(),
-            'scope': 'Committed allowlisted bytes only; not a secret scan or legal verification.'}
+            'scope': 'Verified public tree and matching tag-source archive.'}
 
 
 def main(argv=None):

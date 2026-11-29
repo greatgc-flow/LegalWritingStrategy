@@ -21,6 +21,7 @@ class ReleaseTests(unittest.TestCase):
         self.git('config', 'user.email', 'synthetic@example.invalid')
         self.git('config', 'user.name', 'Synthetic fixture')
         policy = json.loads((Path(__file__).resolve().parents[1] / release.POLICY).read_text(encoding='utf-8'))
+        policy['public_paths'] = [release.POLICY, 'README.md', 'docs/example.md']
         self.put(release.POLICY, json.dumps(policy))
         self.put('README.md', 'Synthetic public kit\n')
         self.put('docs/example.md', 'Synthetic example\n')
@@ -69,15 +70,32 @@ class ReleaseTests(unittest.TestCase):
             self.assertNotIn('.env', archive.namelist())
             self.assertNotIn('private/sample.txt', archive.namelist())
 
-    def test_tracked_private_nested_archives_logs_excluded(self):
+    def test_unapproved_tracked_paths_block_release(self):
         for name in ('private/example.md', 'docs/private/example.md', 'docs/.env',
                      'qa/session.log', 'examples/nested.zip', 'docs/x_private.md',
-                     'docs/.cache/example.md', 'unknown/example.md', 'cases/example.md'):
+                     'docs/.cache/example.md', 'unknown/example.md', 'cases/example.md', 'docs/draft.md'):
             self.put(name, 'synthetic excluded')
         self.commit()
-        self.build()
-        with zipfile.ZipFile(self.base / 'output.zip') as archive:
-            self.assertEqual(len(archive.namelist()), 4)
+        with self.assertRaisesRegex(ValueError, 'public tree mismatch'):
+            self.build()
+        self.assertFalse((self.base / 'output.zip').exists())
+
+    def test_export_ignore_blocks_release(self):
+        policy = json.loads((self.root / release.POLICY).read_text())
+        policy['public_paths'].append('.gitattributes')
+        self.put(release.POLICY, json.dumps(policy))
+        self.put('.gitattributes', 'docs/example.md export-ignore\n')
+        self.commit()
+        with self.assertRaisesRegex(ValueError, 'tag source archive membership mismatch'):
+            self.build()
+        self.assertFalse((self.base / 'output.zip').exists())
+
+    def test_lfs_pointer_blocks_release(self):
+        self.put('docs/example.md', 'version https://git-lfs.github.com/spec/v1\n')
+        self.commit()
+        with self.assertRaisesRegex(ValueError, 'Git LFS pointer'):
+            self.build()
+        self.assertFalse((self.base / 'output.zip').exists())
 
     def test_commit_bytes_not_modified_or_staged_worktree(self):
         self.put('README.md', 'unreviewed working text')
@@ -100,14 +118,14 @@ class ReleaseTests(unittest.TestCase):
 
     def test_symlink_blob_rejected_without_following(self):
         oid = self.git('hash-object', '-w', '--stdin', data=b'../../outside')
-        self.git('update-index', '--add', '--cacheinfo', '120000,' + oid + ',docs/link.md')
+        self.git('update-index', '--add', '--cacheinfo', '120000,' + oid + ',docs/example.md')
         self.git('commit', '-qm', 'Synthetic symlink')
         with self.assertRaisesRegex(ValueError, 'non-regular'):
             self.build()
 
     def test_gitlink_rejected(self):
         oid = self.git('rev-parse', 'HEAD')
-        self.git('update-index', '--add', '--cacheinfo', '160000,' + oid + ',docs/submodule.md')
+        self.git('update-index', '--add', '--cacheinfo', '160000,' + oid + ',docs/example.md')
         self.git('commit', '-qm', 'Synthetic gitlink')
         with self.assertRaisesRegex(ValueError, 'non-regular'):
             self.build()
@@ -126,7 +144,16 @@ class ReleaseTests(unittest.TestCase):
         oid = self.git('hash-object', '-w', '--stdin', data=b'synthetic')
         manifest = (self.root / release.MANIFEST).read_text()
         self.put(release.MANIFEST, manifest + hashlib.sha256(b'synthetic').hexdigest() + '  docs/EXAMPLE.md\n')
-        self.git('add', release.MANIFEST)
+        policy = json.loads((self.root / release.POLICY).read_text())
+        policy['public_paths'].append('docs/EXAMPLE.md')
+        self.put(release.POLICY, json.dumps(policy))
+        manifest = (self.root / release.MANIFEST).read_text()
+        updated = hashlib.sha256((self.root / release.POLICY).read_bytes()).hexdigest()
+        manifest = '\n'.join(updated + '  ' + release.POLICY
+                             if line.endswith('  ' + release.POLICY) else line
+                             for line in manifest.splitlines()) + '\n'
+        self.put(release.MANIFEST, manifest)
+        self.git('add', release.MANIFEST, release.POLICY)
         self.git('update-index', '--add', '--cacheinfo', '100644,' + oid + ',docs/EXAMPLE.md')
         self.git('commit', '-qm', 'Synthetic case collision')
         with self.assertRaisesRegex(ValueError, 'collision'):

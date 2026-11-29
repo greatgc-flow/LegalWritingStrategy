@@ -106,6 +106,7 @@ python scripts/legal_qa.py --docx private/brief.docx --kind civil
 - 작업중 버전 변경 시 `docs/00_최종_통합마스터_V5.md`를 기준으로 다른 문서가 참조하는 파일 경로를 점검하고 QA를 실행합니다.
 - [`MANIFEST_SHA256.txt`](MANIFEST_SHA256.txt)는 배포 자료 파일의 체크섬이며, 표준 Git 커밋 SHA와는 다릅니다.
 - 자세한 차이: [`RELEASE_NOTES.md`](RELEASE_NOTES.md).
+- 배포 검증에는 압축을 푼 폴더에서 매니페스트, README 링크와 구조 점수를 확인하는 단계가 포함됩니다.
 
 ## 8. 점수 기준과 검증 이력
 
