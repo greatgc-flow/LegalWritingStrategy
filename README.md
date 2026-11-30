@@ -8,7 +8,7 @@
 
 ## 첫 사건 최단 경로
 
-1. [CASE_INDEX](templates/CASE_INDEX_빈양식.md)를 작성한다.
+1. [재사용 교훈](docs/19_reusable_lessons.md)에서 점검할 규칙을 찾고 [CASE_INDEX](templates/CASE_INDEX_빈양식.md)를 작성한다.
 2. [P0](prompts/P0_원본동결_작업범위.md)에서 원본을 보존하고 작업 범위를 정한다.
 3. [P1](prompts/P1_원문_사실_증거색인.md)에서 FACT/EV/LAW/ISS ID를 부여하고 미확인은 `UNVERIFIED`로 표시한다.
 4. [P5](prompts/P5_사람다운문체_정확교정.md)에서 사실·법적 의미를 보존하며 문장을 다듬는다.
