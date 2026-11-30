@@ -1,36 +1,116 @@
 name: Publish V5 release
 on:
-  push:
-    branches: [main]
-    paths:
-      - 'VERSION'
-      - '.github/workflows/release.yml'
   workflow_dispatch:
-permissions:
-  contents: write
+    inputs:
+      approved_sha:
+        description: Full SHA of the approved main commit
+        required: true
+        type: string
+
+permissions: {}
+concurrency:
+  group: publish-v5-release
+  cancel-in-progress: false
+
 jobs:
-  publish:
-    if: github.repository == 'greatgc-flow/LegalWritingStrategy'
+  build:
+    if: github.repository == 'greatgc-flow/LegalWritingStrategy' && github.ref == 'refs/heads/main'
+    permissions:
+      contents: read
     runs-on: ubuntu-latest
+    outputs:
+      commit: ${{ steps.package.outputs.commit }}
+      version: ${{ steps.package.outputs.version }}
+      zip_sha256: ${{ steps.package.outputs.zip_sha256 }}
+      notes_sha256: ${{ steps.package.outputs.notes_sha256 }}
     steps:
-      - uses: actions/checkout@v4
-      - name: Build and publish release from reviewed source
+      - name: Confirm the approved commit
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          APPROVED_SHA: ${{ inputs.approved_sha }}
         shell: bash
         run: |
           set -euo pipefail
-          VERSION="$(cat VERSION)"
-          if gh release view "$VERSION" >/dev/null 2>&1; then
-            echo "Release $VERSION already exists. No overwrite."
+          [[ "$APPROVED_SHA" =~ ^[0-9a-f]{40}$ && "$APPROVED_SHA" == "$GITHUB_SHA" ]]
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Verify and package the approved tree
+        id: package
+        shell: bash
+        run: |
+          set -euo pipefail
+          version="$(git show "$GITHUB_SHA:VERSION")"
+          [[ "$version" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          mkdir "$RUNNER_TEMP/release"
+          bundle="$RUNNER_TEMP/release/LegalWritingStrategy-$version.zip"
+          notes="$RUNNER_TEMP/release/RELEASE_NOTES.md"
+          python -B scripts/build_release.py --ref "$GITHUB_SHA" --out "$bundle"
+          git show "$GITHUB_SHA:RELEASE_NOTES.md" > "$notes"
+          python -B -m zipfile -e "$bundle" "$RUNNER_TEMP/release-check"
+          cd "$RUNNER_TEMP/release-check"
+          python -B -m pip install -q -r requirements.txt
+          python -B scripts/verify_package.py --check-line-endings
+          python -B scripts/score.py
+          {
+            printf 'commit=%s\nversion=%s\n' "$GITHUB_SHA" "$version"
+            printf 'zip_sha256=%s\n' "$(sha256sum "$bundle" | cut -d' ' -f1)"
+            printf 'notes_sha256=%s\n' "$(sha256sum "$notes" | cut -d' ' -f1)"
+          } >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: approved-release-${{ github.sha }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/release/*.zip
+            ${{ runner.temp }}/release/RELEASE_NOTES.md
+          if-no-files-found: error
+
+  publish:
+    needs: build
+    permissions:
+      contents: write
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: approved-release-${{ github.sha }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/release
+      - name: Verify the artifact and publish its matching tag
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          BUILD_SHA: ${{ needs.build.outputs.commit }}
+          APPROVED_SHA: ${{ inputs.approved_sha }}
+          TAG: ${{ needs.build.outputs.version }}
+          ZIP_SHA256: ${{ needs.build.outputs.zip_sha256 }}
+          NOTES_SHA256: ${{ needs.build.outputs.notes_sha256 }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$BUILD_SHA" == "$GITHUB_SHA" && "$BUILD_SHA" == "$APPROVED_SHA" ]]
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          [[ "$ZIP_SHA256" =~ ^[0-9a-f]{64}$ && "$NOTES_SHA256" =~ ^[0-9a-f]{64}$ ]]
+          cd "$RUNNER_TEMP/release"
+          bundle="LegalWritingStrategy-$TAG.zip"
+          printf '%s  %s\n' "$ZIP_SHA256" "$bundle" "$NOTES_SHA256" RELEASE_NOTES.md | sha256sum --check --strict
+
+          tag_ref="refs/tags/$TAG"
+          remote="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git"
+          refs="$(git ls-remote "$remote" "$tag_ref" "$tag_ref^{}")"
+          if [[ -z "$refs" ]]; then
+            gh api --method POST "repos/$GITHUB_REPOSITORY/git/refs" -f ref="$tag_ref" -f sha="$BUILD_SHA" >/dev/null
+            refs="$(git ls-remote "$remote" "$tag_ref" "$tag_ref^{}")"
+          fi
+          target="$(awk -v ref="$tag_ref" '$2 == ref { direct=$1 } $2 == ref "^{}" { peeled=$1 } END { print (peeled ? peeled : direct) }' <<< "$refs")"
+          if [[ "$target" != "$BUILD_SHA" ]]; then
+            echo "Release tag $TAG does not resolve to the approved commit." >&2
+            exit 1
+          fi
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "Release $TAG already exists. Leaving it in place."
             exit 0
           fi
-          python3 -m pip install -q -r requirements.txt
-          python3 scripts/verify_package.py
-          python3 scripts/score.py
-          python3 -m unittest discover -s scripts -p 'test_*.py' -v
-          zip -qr "LegalWritingStrategy-${VERSION}.zip" . -x '.git/*' '.github/*' '.venv/*'
-          gh release create "$VERSION" "LegalWritingStrategy-${VERSION}.zip" \
-            --target "$GITHUB_SHA" \
-            --title "LegalWritingStrategy ${VERSION}" \
-            --notes-file RELEASE_NOTES.md
+          gh release create "$TAG" "$bundle" --repo "$GITHUB_REPOSITORY" \
+            --verify-tag --title "LegalWritingStrategy $TAG" --notes-file RELEASE_NOTES.md
