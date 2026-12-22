@@ -89,6 +89,7 @@ python scripts/legal_qa.py --docx private/brief.docx --kind civil
 | 주요 사건이론과 반대가설 비교 | [`docs/10_이기는_법률서면_전략_정직한논증.md`](docs/10_이기는_법률서면_전략_정직한논증.md) |
 | 한국 민사·형사 작성·제출 기준 | [`docs/14_한국_민사형사_법령_판면_윤리_시점.md`](docs/14_한국_민사형사_법령_판면_윤리_시점.md) |
 | 본문 vs 별첨 / 표·차트·폰트 | [`docs/02_한글폰트_근거_추천_설치.md`](docs/02_한글폰트_근거_추천_설치.md) |
+| 원 소스부터 제출·피드백까지 전체 흐름의 설계와 구현 계획 | [`docs/20_파이프라인_요건_분석_설계.md`](docs/20_파이프라인_요건_분석_설계.md), [`docs/21_파이프라인_구현_이관_계획.md`](docs/21_파이프라인_구현_이관_계획.md) |
 | AI 사용 토큰 줄이기 | [`docs/03_AI_CLI_토큰절감_재현가능운영.md`](docs/03_AI_CLI_토큰절감_재현가능운영.md) |
 | 연구 근거 및 한계 확인 | [`docs/05_논문_연구와_근거등급.md`](docs/05_논문_연구와_근거등급.md), [`references/research_register.csv`](references/research_register.csv) |
 
